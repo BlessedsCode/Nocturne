@@ -1,3 +1,5 @@
+const {once}=require('node:events');
+const {setTimeout:delay}=require('node:timers/promises');
 const {engines,searchURL}=require('../shared/search-engines');
 const {needsEnglish}=require('./english-query');
 function canonical(value){try{const url=new URL(value);if(!['https:','http:'].includes(url.protocol)||url.username||url.password)return '';url.hash='';for(const key of [...url.searchParams.keys()])if(/^utm_/i.test(key)||['gclid','fbclid','msclkid','yclid'].includes(key))url.searchParams.delete(key);url.searchParams.sort();return url.href.replace(/^http:/,'https:').replace(/\/\/www\./,'//');}catch{return '';}}
@@ -58,8 +60,8 @@ function extractResults(id){
  return {results:found,challenge:!found.length&&captcha,consent:!found.length&&consent};
 }
 class CombinedSearch{
- constructor({createView,notify,translate,timeout=12000}){this.createView=createView;this.notify=notify;this.translate=translate;this.timeout=timeout;this.sequence=0;this.run=null;this.views=new Set();this.cache=new Map();}
- cancel(){if(this.run){this.run.cancelled=true;this.run.controller.abort();}for(const view of this.views)if(!view.webContents.isDestroyed())view.webContents.close();this.views.clear();}
+ constructor({createView,notify,translate,timeout=12000}){this.createView=createView;this.notify=notify;this.translate=translate;this.timeout=timeout;this.sequence=0;this.run=null;this.cache=new Map();}
+ cancel(){if(this.run){this.run.cancelled=true;this.run.controller.abort();}}
  start(value){
   const options=typeof value==='string'?{query:value}:value||{},queryValue=options.query;let query=queryValue;
   if(typeof query!=='string'||!query.trim()||query.trim().length>500)throw new Error('Введи запрос длиной до 500 символов.');
@@ -105,24 +107,45 @@ class CombinedSearch{
   await Promise.all([worker(),worker()]);
  }
  async load(source,run,engineId){
-  let view,timer;
+  const signal=run.controller.signal;
+  if(signal.aborted)return;
+  const retries=new AbortController();
+  let view,wc,timer,stop,failed;
+  const navigate=(event,url)=>{if(!/^https:\/\//.test(url))event.preventDefault();};
   try{
-   view=this.createView();this.views.add(view);const wc=view.webContents;
-   wc.setWindowOpenHandler(()=>({action:'deny'}));wc.on('will-navigate',(event,url)=>{if(!/^https:\/\//.test(url))event.preventDefault();});
-   const loaded=new Promise((resolve,reject)=>{wc.once('dom-ready',resolve);wc.once('destroyed',()=>reject(new Error('closed')));wc.on('did-fail-load',(_event,code,_message,_url,main)=>{if(main&&code!==-3)reject(new Error('load'));});});
-   wc.loadURL(source.url).catch(()=>{});
+   view=this.createView();wc=view.webContents;
+   wc.setWindowOpenHandler(()=>({action:'deny'}));wc.on('will-navigate',navigate);
+   const stopped=new Promise((_,reject)=>{
+    stop=()=>{reject(new Error('Search view stopped'));retries.abort();};
+    signal.addEventListener('abort',stop,{once:true});
+    wc.once('destroyed',stop);
+    timer=setTimeout(stop,this.timeout);
+   });
+   const loaded=once(wc,'dom-ready',{signal:retries.signal});
+   failed=(_event,code,_message,_url,main)=>{if(main&&code!==-3)stop();};
+   wc.on('did-fail-load',failed);
+   const script=[{code:'('+extractResults.toString()+')('+JSON.stringify(engineId)+')'}];
    const extract=async()=>{
     await loaded;
-    for(let attempt=0;attempt<20&&!run.cancelled;attempt++){
-     let data;try{data=await wc.executeJavaScriptInIsolatedWorld(998,[{code:'('+extractResults.toString()+')('+JSON.stringify(engineId)+')'}]);}catch{if(wc.isDestroyed())throw new Error('closed');await new Promise(resolve=>setTimeout(resolve,350));continue;}
-     if(data.results.length||data.challenge||data.consent)return data;
-     await new Promise(resolve=>setTimeout(resolve,350));
+    for(let attempt=0;attempt<20;attempt++){
+     retries.signal.throwIfAborted();
+     const data=await wc.executeJavaScriptInIsolatedWorld(998,script).catch(()=>null);
+     if(data?.results.length||data?.challenge||data?.consent)return data;
+     await delay(350,undefined,{signal:retries.signal});
     }return {results:[],challenge:false};
    };
-   const data=await Promise.race([extract(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('timeout')),this.timeout);})]);
+   const result=Promise.race([extract(),stopped]);
+   try{wc.loadURL(source.url).catch(()=>{});}catch{stop();}
+   const data=await result;
    source.results=data.results;source.status=data.results.length?'ready':data.challenge?'challenge':data.consent?'consent':'unavailable';
   }catch{source.status='unavailable';}
-  finally{clearTimeout(timer);if(view){this.views.delete(view);if(!view.webContents.isDestroyed())view.webContents.close();}}
+  finally{
+   clearTimeout(timer);
+   retries.abort();
+   if(stop){signal.removeEventListener('abort',stop);wc.removeListener('destroyed',stop);}
+   if(failed)wc.removeListener('did-fail-load',failed);
+   if(view&&wc){wc.removeListener('will-navigate',navigate);if(!wc.isDestroyed())wc.close({waitForBeforeUnload:false});}
+  }
  }
 }
 module.exports={CombinedSearch,canonical,mergeResults,extractResults,queryTerms};

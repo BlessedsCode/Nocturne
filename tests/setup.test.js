@@ -23,6 +23,63 @@ test('combined workers are bounded to two, close after extraction, and reuse a c
  search.start('abbey');const result=await done;assert.equal(maxActive,2);assert.equal(active,0);assert.equal(created,7);assert.equal(result.results.length,1);assert.equal(result.results[0].sources.length,7);
  const cached=search.start('abbey');assert.equal(cached.done,true);assert.equal(created,7);search.cancel();
 });
+test('canceling combined search releases native views and stops extraction retries',async()=>{
+ const {EventEmitter,getEventListeners}=require('node:events');
+ const {setImmediate}=require('node:timers/promises');
+ const contents=[];
+ let extractions=0;
+ const search=new CombinedSearch({createView:()=>{
+  const wc=new EventEmitter();
+  let closed=false;
+  wc.isDestroyed=()=>closed;
+  wc.close=()=>{assert.equal(closed,false);closed=true;wc.emit('destroyed');};
+  wc.setWindowOpenHandler=()=>{};
+  wc.loadURL=async()=>wc.emit('dom-ready');
+  wc.executeJavaScriptInIsolatedWorld=async()=>{extractions++;return {results:[]};};
+  contents.push(wc);
+  return {get webContents(){return closed?null:wc;}};
+ },notify:()=>{}});
+
+ search.start('abbey');
+ await setImmediate();
+ assert.equal(extractions,2);
+ const {signal}=search.run.controller;
+ search.cancel();
+ await setImmediate();
+ assert.equal(getEventListeners(signal,'abort').length,0);
+ assert.equal(contents.length,2);
+ for(const wc of contents){
+  assert.equal(wc.isDestroyed(),true);
+  assert.deepEqual(wc.eventNames(),[]);
+ }
+ assert.equal(extractions,2);
+});
+test('combined search releases views after timeouts and synchronous load failures',async()=>{
+ const {EventEmitter}=require('node:events');
+ const contents=[];
+ let active=0;
+ let finish;
+ const done=new Promise(resolve=>{finish=resolve;});
+ const search=new CombinedSearch({timeout:10,createView:()=>{
+  assert.ok(++active<=2);
+  const wc=new EventEmitter();
+  let closed=false;
+  wc.isDestroyed=()=>closed;
+  wc.close=()=>{closed=true;active--;wc.emit('destroyed');};
+  wc.setWindowOpenHandler=()=>{};
+  const failsToStart=contents.length===0;
+  wc.loadURL=()=>{if(failsToStart)throw new Error('Refused to load');return Promise.resolve();};
+  contents.push(wc);
+  return {webContents:wc};
+ },notify:data=>{if(data.done)finish(data);}});
+
+ search.start('abbey');
+ const result=await done;
+ assert.equal(active,0);
+ assert.equal(contents.length,engines.length);
+ assert.ok(result.sources.every(source=>source.status==='unavailable'));
+ assert.ok(contents.every(wc=>wc.eventNames().length===0));
+});
 test('combined results deduplicate tracking URLs, preserve meaningful parameters, and rank agreements',()=>{
  assert.equal(canonical('http://www.example.com/a?utm_source=x&q=one#top'),'https://example.com/a?q=one');
  assert.notEqual(canonical('https://example.com/?q=one'),canonical('https://example.com/?q=two'));

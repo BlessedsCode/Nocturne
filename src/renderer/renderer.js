@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id), api=window.browser;
 function stored(key,fallback){try{const value=JSON.parse(localStorage.getItem(key));if(Array.isArray(fallback))return Array.isArray(value)?value:fallback;if(fallback&&typeof fallback==='object')return value&&typeof value==='object'&&!Array.isArray(value)?value:fallback;return value??fallback;}catch{return fallback;}}
-let state={tabs:[],active:0},saved=stored('favorites',[]),tabSignature='';
+let state={tabs:[],active:0},saved=stored('favorites',[]);
 let links=stored('quick-links',api?.profile==='personal'?[]:[{id:'pinterest',name:'Pinterest',url:'https://www.pinterest.com/'},{id:'youtube',name:'YouTube',url:'https://www.youtube.com/'},{id:'github',name:'GitHub',url:'https://github.com/'}]);
 saved=saved.filter(item=>item&&typeof item.url==='string');
 links=links.filter(link=>link&&typeof link.url==='string'&&typeof link.name==='string').map(link=>({home:true,sidebar:true,...link}));
@@ -69,12 +69,17 @@ async function panel(id){
   $('settings-button').classList.toggle('active',id==='settings');
   if(preferences.animations&&!matchMedia('(prefers-reduced-motion: reduce)').matches)el.animate(docked?[{opacity:0},{opacity:1}]:[{opacity:0,transform:'translateX(-26px) scale(.97)'},{opacity:1,transform:'translateX(0) scale(1)'}],{duration:440,easing:'cubic-bezier(.22,1,.36,1)'});
   if(id==='favorites')renderFavorites();if(id==='links-panel')renderLinksManager();
-  if(id==='downloads-panel'){const revision=downloadRevision,list=await action('downloads',{action:'list'});if(revision===downloadRevision&&Array.isArray(list))downloadList=list;renderDownloads();}
+  if(id==='downloads-panel'){
+    renderDownloads();
+    const revision=downloadRevision,list=await action('downloads',{action:'list'});
+    if(revision===downloadRevision&&Array.isArray(list)){downloadList=list;renderDownloads();}
+  }
   if(id==='settings'&&!$('passwords-section').hidden)loadPasswords();
   if(id==='settings'&&typeof loadBrowserSettings==='function')loadBrowserSettings();
 }
 let draggedTabId=null,wasDraggingTab=false;
 function createTabElement(t, s){
+  const {id}=t;
   const tab=document.createElement('div');
   tab.dataset.tabId=String(t.id);
   tab.className='tab'+(t.id===s.active?' active':'')+(t.loading?' tab-loading':'')+(t.sleeping?' tab-sleeping':'');
@@ -83,18 +88,18 @@ function createTabElement(t, s){
   fav.classList.add('tab-icon');
   tab._lastFavicon=t.favicon||t.url||'';
   const titleSpan=text('span',t.title,'tab-title');
-  const closeBtn=button('×','Закрыть вкладку',e=>{e.stopPropagation();command('close-tab',t.id);});
+  const closeBtn=button('×','Закрыть вкладку',e=>{e.stopPropagation();command('close-tab',id);});
   tab.append(fav,titleSpan,closeBtn);
   tab.onclick=async()=>{
     if(wasDraggingTab){wasDraggingTab=false;return;}
     await closePanels();
-    command('switch',t.id);
+    command('switch',id);
   };
   tab.onauxclick=e=>{
     if(e.button===1){
       e.preventDefault();
       e.stopPropagation();
-      command('close-tab',t.id);
+      command('close-tab',id);
     }
   };
   tab.onmousedown=e=>{
@@ -105,12 +110,12 @@ function createTabElement(t, s){
   tab.oncontextmenu=e=>{
     e.preventDefault();
     e.stopPropagation();
-    command('tab-context-menu',{id:t.id,x:e.clientX,y:e.clientY});
+    command('tab-context-menu',{id,x:e.clientX,y:e.clientY});
   };
   tab.ondragstart=e=>{
-    draggedTabId=t.id;
+    draggedTabId=id;
     wasDraggingTab=true;
-    e.dataTransfer.setData('text/plain',String(t.id));
+    e.dataTransfer.setData('text/plain',String(id));
     e.dataTransfer.effectAllowed='move';
     tab.classList.add('tab-dragging');
   };
@@ -140,7 +145,7 @@ function createTabElement(t, s){
     e.stopPropagation();
     tab.classList.remove('drag-over-before','drag-over-after');
     const srcId=Number(e.dataTransfer.getData('text/plain')||draggedTabId);
-    const targetId=t.id;
+    const targetId=id;
     if(!srcId||srcId===targetId)return;
     const rect=tab.getBoundingClientRect();
     const before=e.clientX < rect.left + rect.width / 2;
@@ -161,7 +166,7 @@ function updateTabElement(tab, t, s){
   tab.classList.toggle('tab-loading', !!t.loading);
   tab.classList.toggle('tab-sleeping', !!t.sleeping);
   let mute=tab.querySelector('.tab-mute');
-  if(t.muted&&!mute){mute=button('','Включить звук вкладки',e=>{e.stopPropagation();command('tab-toggle-mute',t.id);},'tab-mute');mute.setAttribute('aria-label','Включить звук вкладки');mute.append(createIcon('muted'));tab.querySelector('.tab-title').after(mute);}
+  if(t.muted&&!mute){const {id}=t;mute=button('','Включить звук вкладки',e=>{e.stopPropagation();command('tab-toggle-mute',id);},'tab-mute');mute.setAttribute('aria-label','Включить звук вкладки');mute.append(createIcon('muted'));tab.querySelector('.tab-title').after(mute);}
   if(!t.muted&&mute)mute.remove();
   const titleSpan=tab.querySelector('.tab-title');
   if(titleSpan && titleSpan.textContent!==t.title){
@@ -178,9 +183,14 @@ function updateTabElement(tab, t, s){
   }
 }
 function render(s){
-  state=s;const signature=JSON.stringify([s.tabs,s.active]);
-  if(signature!==tabSignature){
-    tabSignature=signature;
+  const previous=state;
+  state=s;
+  if(s.active!==previous.active||s.tabs.length!==previous.tabs.length||s.tabs.some((tab,index)=>{
+    const old=previous.tabs[index];
+    return tab.id!==old.id||tab.title!==old.title||tab.loading!==old.loading||
+      tab.sleeping!==old.sleeping||tab.muted!==old.muted||
+      (tab.favicon||tab.url)!==(old.favicon||old.url);
+  })){
     const tabsContainer=$('tabs');
     const existingElements=new Map();
     for(const child of Array.from(tabsContainer.children)){
@@ -206,7 +216,11 @@ function render(s){
   }
   const t=s.tabs.find(t=>t.id===s.active);if(document.activeElement!==$('address'))$('address').value=t?.url||'';
   $('back').disabled=!s.back;$('forward').disabled=!s.forward;document.body.classList.toggle('error',!!t?.error);$('error-page').hidden=!t?.error;$('error-message').textContent=t?.error?'Не удалось открыть страницу. '+t.error:'';
-  setButtonIcon($('bookmark'),saved.some(b=>b.url===t?.url)?'star-filled':'star');
+  const bookmarkButton=$('bookmark'),bookmarkIcon=saved.some(b=>b.url===t?.url)?'star-filled':'star';
+  if(bookmarkButton.dataset.icon!==bookmarkIcon){
+    bookmarkButton.dataset.icon=bookmarkIcon;
+    setButtonIcon(bookmarkButton,bookmarkIcon);
+  }
   if(typeof renderSecurityWarning==='function')renderSecurityWarning(t);
   updateReloadAnimation(t?.loading);
   let changed=false,iconsChanged=false;for(const tab of s.tabs){if(tab.url&&tab.favicon){try{const origin=new URL(tab.url).origin;if(faviconCache[origin]!==tab.favicon){setFaviconCache(origin,tab.favicon);iconsChanged=true;}}catch{}}const bookmark=saved.find(b=>b.url===tab.url);if(bookmark){if(tab.favicon&&bookmark.favicon!==tab.favicon){bookmark.favicon=tab.favicon;changed=true;}if(!tab.loading&&tab.title&&bookmark.title!==tab.title){bookmark.title=tab.title;changed=true;}}}
@@ -291,7 +305,12 @@ function renderPasswords(){
 function size(bytes){return bytes<1024?bytes+' Б':bytes>=1048576?(bytes/1048576).toFixed(1)+' МБ':(bytes/1024).toFixed(0)+' КБ';}
 const downloadRows=new Map();
 function renderDownloads(){
-  const active=downloadList.filter(d=>d.active).length;$('download-count').hidden=!active;$('download-count').textContent=active;
+  let active=0;
+  for(const download of downloadList)if(download.active)active++;
+  const count=$('download-count');
+  count.hidden=!active;
+  if(count.textContent!==String(active))count.textContent=active;
+  if($('downloads-panel').hidden)return;
   const list=$('downloads-list'),ids=new Set(downloadList.map(d=>d.id));
   for(const [id,entry] of downloadRows)if(!ids.has(id)){entry.row.remove();downloadRows.delete(id);}
   if(!ids.size){if(!list.firstChild)list.append(text('p','Загрузок пока нет.','empty-state'));return;}

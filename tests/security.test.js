@@ -12,13 +12,15 @@ test('Windows download names: executable suffixes, reserved names, ADS and bidi 
 });
 test('domain parsing, suffix boundaries, HTTPS gate, same-site PSL, tracker exceptions',async()=>{
  const {directory,preferences,security:s}=await fixture();try{
- assert.equal(parseDomains('# comment\nmalware.test\ninvalid/path\n*.bad.test').size,2);
+ assert.deepEqual([...parseDomains('# comment\r\n Malware.Test \r\ninvalid/path\n*.bad.test')],['malware.test','bad.test']);
  assert.equal(matches(new Set(['danger.test']),'evil.danger.test'),'danger.test');assert.equal(matches(new Set(['danger.test']),'notdanger.test'),'');
  assert.equal(s.localVerdict('https://sub.danger.test',{main:true}).kind,'malware');assert.equal(s.localVerdict('https://notdanger.test',{main:true}),null);
  assert.equal(s.localVerdict('http://plain.test',{main:true}).kind,'http');s.allowHTTP('http://plain.test');assert.equal(s.localVerdict('http://plain.test',{main:true}),null);assert.equal(s.localVerdict('http://other.test',{main:true}).kind,'http');assert.equal(s.localVerdict('http://localhost:8080',{main:true}),null);
  assert.equal(s.localVerdict('https://tracker.test/pixel',{topURL:'https://site.test'}).kind,'tracker');assert.equal(s.localVerdict('https://tracker.test',{main:true}),null);
  assert.equal(s.localVerdict('https://assets.example.co.uk',{topURL:'https://login.example.co.uk'}),null);
- preferences.trackingExceptions=s.exception('site.test');assert.equal(s.localVerdict('https://tracker.test',{topURL:'https://site.test'}),null);assert.equal(s.localVerdict('https://danger.test',{topURL:'https://site.test'}).kind,'malware');
+ assert.equal(s.localVerdict('https://assets.example.co.uk',{topURL:'https://different.co.uk'}).kind,'tracker');
+ preferences.trackingExceptions=s.exception('site.test');assert.equal(s.localVerdict('https://tracker.test',{topURL:'https://sub.site.test'}),null);assert.equal(s.localVerdict('https://danger.test',{topURL:'https://site.test'}).kind,'malware');
+ preferences.trackingExceptions=s.exception('site.test',true);assert.equal(s.localVerdict('https://tracker.test',{topURL:'https://sub.site.test'}).kind,'tracker');
  assert.equal(s.localVerdict('file:///C:/Windows',{main:true}).kind,'protocol');assert.equal(s.localVerdict('https://user:secret@site.test',{main:true}).kind,'credentials');
  }finally{await cleanup(directory);}
 });

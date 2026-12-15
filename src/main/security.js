@@ -7,7 +7,19 @@ const LISTS={threats:{url:'https://raw.githubusercontent.com/hagezi/dns-blocklis
 function hostOf(value){try{return new URL(value).hostname.toLowerCase().replace(/\.$/,'');}catch{return '';}}
 function localHost(host){return host==='localhost'||host.endsWith('.localhost')||host==='127.0.0.1'||host==='[::1]';}
 function privateHost(host){return localHost(host)||/^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)||host==='[::]'||/^\[(fc|fd|fe80)/i.test(host)||/\.(local|internal|lan)$/.test(host)||!host.includes('.');}
-function parseDomains(body){const domains=new Set();for(let line of body.split(/\r?\n/)){line=line.trim().toLowerCase();if(!line||/^[#!;]/.test(line))continue;line=line.replace(/^\*\./,'');if(line.length<=253&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+$/.test(line))domains.add(line);}return domains;}
+function parseDomains(body){
+ const domains=new Set();
+ // Parse one line at a time to avoid retaining an array for the entire list.
+ for(let start=0;start<body.length;){
+  const newline=body.indexOf('\n',start),end=newline<0?body.length:newline;
+  let line=body.slice(start,end).trim().toLowerCase();
+  start=end+1;
+  if(!line||/^[#!;]/.test(line))continue;
+  if(line.startsWith('*.'))line=line.slice(2);
+  if(line.length<=253&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+$/.test(line))domains.add(line);
+ }
+ return domains;
+}
 function matches(domains,host){let h=host;while(h){if(domains.has(h))return h;const dot=h.indexOf('.');if(dot<0)break;h=h.slice(dot+1);}return '';}
 class BrowserSecurity{
  constructor({directory,bundled=path.join(__dirname,'..','..','resources','security'),getPreferences,fetch,crypto,notify=()=>{}}){
@@ -25,10 +37,11 @@ class BrowserSecurity{
   if(parsed.username||parsed.password)return {kind:'credentials',message:'Адрес содержит встроенный логин или пароль. Открой сайт без них.'};
   if(prefs.threatProtection&&matches(this.lists.threats.domains,host))return {kind:'malware',message:'Домен найден в локальном списке опасных сайтов.'};
   if(main&&prefs.httpsOnly&&parsed.protocol==='http:'&&!localHost(host)&&!this.httpAllowed.has(parsed.origin))return {kind:'http',message:'HTTP не шифрует соединение. Данные могут быть перехвачены.'};
-  const top=hostOf(topURL);const excepted=matches(new Set(prefs.trackingExceptions||[]),top);
-  const sameSite=top&&((getDomain(host,{allowPrivateDomains:true})||host)===(getDomain(top,{allowPrivateDomains:true})||top));
-  if(!main&&prefs.trackerProtection&&top&&!excepted&&!sameSite&&matches(this.lists.trackers.domains,host))return {kind:'tracker',message:'Сторонний рекламный или отслеживающий домен заблокирован.'};
-  return null;
+  if(main||!prefs.trackerProtection||!topURL||!matches(this.lists.trackers.domains,host))return null;
+  const top=hostOf(topURL);
+  if(!top||host===top||matches(new Set(prefs.trackingExceptions||[]),top))return null;
+  const sameSite=(getDomain(host,{allowPrivateDomains:true})||host)===(getDomain(top,{allowPrivateDomains:true})||top);
+  return sameSite?null:{kind:'tracker',message:'Сторонний рекламный или отслеживающий домен заблокирован.'};
  }
  async cloudVerdict(url,{force=false,refresh=false}={}){
   const prefs=this.getPreferences();if(!prefs.cloudProtection&&!force)return null;

@@ -4,7 +4,7 @@
  const list=document.createElement('div');list.id='search-suggestion-list';list.setAttribute('role','listbox');
  const footer=document.createElement('div');footer.className='suggestion-footer';
  popup.append(list,footer);document.body.append(popup);
- let active=null,ready=false,items=[],selected=-1,serial=0,focusSerial=0,timer,context={history:[],online:true},local=[],remote=[];
+ let active=null,items=[],selected=-1,serial=0,focusSerial=0,timer,context=null,local=[],remote=[];
  const inputs=[$('search'),$('address')];
  for(const input of inputs){
   input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls',list.id);input.setAttribute('aria-expanded','false');input.autocomplete='off';
@@ -17,7 +17,11 @@
    if(event.isComposing)return;
    if(event.key==='Escape'&&!popup.hidden){event.preventDefault();event.stopImmediatePropagation();close();return;}
    if(popup.hidden||active!==input)return;
-   if(['ArrowDown','ArrowUp'].includes(event.key)&&items.length){event.preventDefault();selected=(selected+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;mark();}
+   if(['ArrowDown','ArrowUp'].includes(event.key)&&items.length){
+    event.preventDefault();
+    const index=selected<0&&event.key==='ArrowUp'?0:selected;
+    mark((index+(event.key==='ArrowDown'?1:-1)+items.length)%items.length);
+   }
    if(event.key==='Enter'&&selected>=0){event.preventDefault();event.stopImmediatePropagation();choose(items[selected]);}
   });
   input.form.addEventListener('submit',close,true);
@@ -30,17 +34,25 @@
   const result=await command('suggestion-history')||{history:[],online:true};
   if(token!==focusSerial||active!==input||document.activeElement!==input)return;
   context=result;
-  ready=true;update();
+  update();
+ }
+ function matchingSites(sites,query,group){
+  const matches=[],seen=new Set();
+  for(const site of sites){
+   if(seen.has(site.url)||!((site.title||site.name)+' '+site.url).toLocaleLowerCase().includes(query))continue;
+   seen.add(site.url);
+   matches.push({url:site.url,title:site.title||site.name,group});
+   if(matches.length===4)break;
+  }
+  return matches;
  }
  function update(){
-  clearTimeout(timer);const token=++serial;if(!active||!ready)return;
+  clearTimeout(timer);const token=++serial;if(!active||!context)return;
   const query=active.value.trim();remote=[];selected=-1;
-  local=Array.isArray(context.history)?context.history:[];
   // Matching and ranking stay local; the backend supplies no history to providers.
   const q=query.toLocaleLowerCase();
-  if(q){const seen=new Set();local=local.filter(item=>{if(seen.has(item.url)||!(item.title+' '+item.url).toLocaleLowerCase().includes(q))return false;seen.add(item.url);return true;}).slice(0,4).map(item=>({...item,group:'История'}));}
-  else local=context.recommended||[];
-  if(!local.length){const known=[...saved.map(item=>({url:item.url,title:item.title})),...links.map(item=>({url:item.url,title:item.name}))];const seen=new Set();local=known.filter(item=>{if(seen.has(item.url)||q&&!(item.title+' '+item.url).toLocaleLowerCase().includes(q))return false;seen.add(item.url);return true;}).slice(0,4).map(item=>({...item,group:'Закреплено'}));}
+  local=q?matchingSites(Array.isArray(context.history)?context.history:[],q,'История'):context.recommended||[];
+  if(!local.length)local=matchingSites([...saved,...links],q,'Закреплено');
   draw(query);
   if(['google','yandex','duckduckgo','bing'].includes(preferences.engine)&&query.length>=2&&context.online&&!active.matches(':disabled')&&!active._composing){
    const engine=preferences.engine;
@@ -69,7 +81,7 @@
    else if(item.typed){const hint=document.createElement('small');hint.textContent='Enter';row.append(hint);}
    row.addEventListener('pointerdown',event=>event.preventDefault());row.onclick=()=>choose(item);
    row.onauxclick=event=>{if(event.button===1&&item.url){event.preventDefault();action('open-background-tab',item.url);}};
-   row.addEventListener('pointermove',()=>{selected=index;mark(false);});
+   row.addEventListener('pointermove',()=>mark(index,false));
    const option=document.createElement('div');option.className='suggestion-option';option.append(row);
    if(item.kind==='site'&&item.group==='Часто'){
     option.classList.add('has-dismiss');
@@ -88,22 +100,38 @@
   if(!items.length){const empty=document.createElement('p');empty.className='suggestion-empty';empty.textContent='Здесь появятся посещённые сайты. Можно начать вводить запрос.';list.append(empty);}
   const provider=searchEngines.engines.find(engine=>engine.id===preferences.engine)?.name||'Google';
   footer.textContent=query?(context.online?'Подсказки: '+provider+' · ↑ ↓ выбрать · Enter открыть':'Подсказки из интернета выключены · ↑ ↓ выбрать'):'История на этом устройстве';
-  popup.hidden=false;active.setAttribute('aria-expanded','true');active.removeAttribute('aria-activedescendant');
-  if(previous){selected=items.findIndex(item=>item.value===previous);mark(false);}
   // WebContentsView is a native surface above the shell. Hide it while the
   // address dropdown is open, exactly as for the browser's other overlays.
-  command('overlay',true);place();
+  if(popup.hidden){
+   popup.hidden=false;
+   active.setAttribute('aria-expanded','true');
+   command('overlay',true);
+  }
+  active.removeAttribute('aria-activedescendant');
+  if(previous)mark(items.findIndex(item=>item.value===previous),false);
+  place();
  }
- function mark(scroll=true){
-  for(const [index,row] of [...list.querySelectorAll('.suggestion-row')].entries())row.setAttribute('aria-selected',String(index===selected));
-  if(selected>=0&&active){active.setAttribute('aria-activedescendant','suggestion-'+selected);if(scroll)$('suggestion-'+selected)?.scrollIntoView({block:'nearest'});}
+ function mark(index,scroll=true){
+  if(index===selected)return;
+  if(selected>=0)$('suggestion-'+selected)?.setAttribute('aria-selected','false');
+  selected=index;
+  const row=$('suggestion-'+selected);
+  if(!row)return;
+  row.setAttribute('aria-selected','true');
+  active.setAttribute('aria-activedescendant',row.id);
+  if(scroll)row.scrollIntoView({block:'nearest'});
  }
- function choose(item){if(!item)return;const value=item.value;close();active=null;go(value);}
+ function choose(item){if(!item)return;const value=item.value;close();go(value);}
  function close(){
   clearTimeout(timer);serial++;focusSerial++;
   if(active){active.setAttribute('aria-expanded','false');active.removeAttribute('aria-activedescendant');}
-  const wasOpen=!popup.hidden;popup.hidden=true;selected=-1;items=[];active=null;ready=false;
-  if(wasOpen&&panelIds.every(id=>$(id).hidden))command('overlay',false);
+  if(!popup.hidden){
+   popup.hidden=true;
+   list.replaceChildren();
+   footer.textContent='';
+   if(panelIds.every(id=>$(id).hidden))command('overlay',false);
+  }
+  selected=-1;items=[];active=null;context=null;local=[];remote=[];
  }
  function place(){
   if(!active||popup.hidden)return;

@@ -457,36 +457,37 @@ async function canDiscardTab(t) {
 async function discardTab(t) {
   if(!t||t.discarding)return false;
   const view = t.view;
-  if (!view) return false;
+  const wc=liveContents(t);
+  if (!wc) return false;
   const url=t.url,epoch=t.navigationEpoch,lastActiveAt=t.lastActiveAt;
   t.discarding=true;
   try{
   if (!(await canDiscardTab(t))) return false;
+  let scroll;
   try {
-    const scroll = await within(view.webContents.executeJavaScriptInIsolatedWorld(998,[{code:'({x: window.scrollX, y: window.scrollY})'}]));
-    if (scroll && typeof scroll.x === 'number') t.scrollPosition = scroll;
+    scroll = await within(wc.executeJavaScriptInIsolatedWorld(998,[{code:'({x: window.scrollX, y: window.scrollY})'}]));
   } catch {return false;}
-  try {
-    const title = view.webContents.getTitle();
-    if (title) t.title = title;
-  } catch {}
   // Switching, navigating or closing while the renderer is being checked cancels discard.
   if(tabs.get(t.id)!==t||t.view!==view||t.id===active||t.loading||t.neverDiscard||t.url!==url||t.navigationEpoch!==epoch||t.lastActiveAt!==lastActiveAt)return false;
   if(!(await canDiscardTab(t)))return false;
-  if(tabs.get(t.id)!==t||t.view!==view||t.id===active||t.loading||t.url!==url||t.navigationEpoch!==epoch||t.lastActiveAt!==lastActiveAt)return false;
-  const history=view.webContents.navigationHistory;
+  if(tabs.get(t.id)!==t||t.view!==view||wc.isDestroyed()||t.closing||t.id===active||t.loading||t.neverDiscard||t.url!==url||t.navigationEpoch!==epoch||t.lastActiveAt!==lastActiveAt)return false;
+  const history=wc.navigationHistory;
   const entries=history.getAllEntries().map(entry=>({url:entry.url,title:entry.title.slice(0,240)}));
   if(!entries.length||entries.some(entry=>{try{const u=new URL(entry.url);return !['http:','https:'].includes(u.protocol)||!!u.username||!!u.password;}catch{return true;}}))return false;
   // Never copy Chromium pageState: it can include form values or POST state.
   t.savedNavigation={entries,index:history.getActiveIndex()};
+  const title=wc.getTitle();
+  if(title)t.title=title;
+  if(scroll&&typeof scroll.x==='number')t.scrollPosition=scroll;
+  if(findTarget===wc)closePageFind(false);
   t.sleeping = true;
   t.view = null;
   t.loading = false;
   t.restoring = false;
   try {
     if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
-    view.webContents.close();
   } catch {}
+  if(!wc.isDestroyed())wc.close({waitForBeforeUnload:false});
   layout();
   state();
   return true;
@@ -565,8 +566,10 @@ function navigate(input) {
   }
   if(!url) {
     closePageFind(false);
+    const wc=liveContents(t);
     const view=t.view;t.view=null;t.sleeping=false;t.savedNavigation=null;t.hasPostHistory=false;t.url='';t.title='Новая вкладка';t.loading=false;t.favicon='';
-    if(view){try{win.contentView.removeChildView(view);view.webContents.close();}catch{}}
+    if(view){try{win.contentView.removeChildView(view);}catch{}}
+    wc?.close({waitForBeforeUnload:false});
     layout();state();return;
   }
   if(win.webContents.isDevToolsOpened())win.webContents.closeDevTools();
@@ -604,12 +607,12 @@ function finishCloseTab(id){
 }
 async function closeTab(id){
  const t=tabs.get(id);if(!t)return false;if(t.closing)return t.closing;
- const wc=t.view?.webContents;
- if(!wc||wc.isDestroyed()){finishCloseTab(id);return true;}
+ const view=t.view,wc=liveContents(t);
+ if(!wc){finishCloseTab(id);return true;}
  const closing=new Promise((resolve,reject)=>{
   let timer;
   const cleanup=()=>{clearTimeout(timer);wc.removeListener('will-prevent-unload',prevent);wc.removeListener('destroyed',destroyed);t.closing=null;};
-  const destroyed=()=>{cleanup();finishCloseTab(id);resolve(true);};
+  const destroyed=()=>{cleanup();const current=t.view===view;if(current)finishCloseTab(id);resolve(current);};
   const prevent=event=>{
    let leave=false;try{leave=dialog.showMessageBoxSync(win,{type:'question',title:'Закрыть вкладку?',message:'Сайт просит подтвердить закрытие страницы.',detail:'Несохранённые изменения могут быть потеряны.',buttons:['Остаться','Закрыть вкладку'],defaultId:0,cancelId:0})===1;}catch{}
    if(leave)event.preventDefault();else{cleanup();resolve(false);}
@@ -774,7 +777,8 @@ app.whenReady().then(async()=>{
     clearInterval(profileRevealTimer);
     if(memorySaverTimer) clearInterval(memorySaverTimer);
     combinedSearch?.cancel();aiAssistant?.cancel();
-    for(const t of tabs.values())liveContents(t)?.close();
+    findTarget=null;
+    for(const t of tabs.values())liveContents(t)?.close({waitForBeforeUnload:false});
     tabs.clear();
   });
   if(Object.values(security.lists).some(list=>Date.now()-list.updated>8*3600000))security.update().catch(()=>{});
