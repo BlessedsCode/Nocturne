@@ -19,7 +19,8 @@ const {SearchSuggestions,historySuggestions}=require('./suggestions');
 const {ExtensionsManager}=require('./extensions');
 const {AdBlock}=require('./adblock');
 const {attachYouTubeDiagnostics}=require('./youtube-diagnostics');
-const {SponsorBlock,videoID}=require('./sponsorblock');
+const {SponsorBlock}=require('./sponsorblock');
+const {setupContentFilters}=require('./content-filters');
 const {watchEdits,hasDiscardRisk,within}=require('./tab-safety');
 const {liveContents,requestTab}=require('./tab-contents');
 const searchSuggestions=new SearchSuggestions((...args)=>net.fetch(...args));
@@ -657,30 +658,7 @@ app.whenReady().then(async()=>{
   const sites=session.fromPartition('persist:nocturne');
   sites.registerPreloadScript({type:'frame',filePath:path.join(preloadDirectory,'youtube-adblock.js')});
   sites.registerPreloadScript({type:'frame',filePath:path.join(preloadDirectory,'youtube-content.js')});
-  const trustedContent=event=>event.sender.session===sites&&[...tabs.values()].some(t=>t.view?.webContents===event.sender);
-  const contentFilterConfig=event=>{
-    const tab=[...tabs.values()].find(t=>t.view?.webContents===event.sender);
-    const frameURL=event.senderFrame?.url||'',topURL=event.senderFrame===event.sender.mainFrame?frameURL:event.sender.getURL();
-    return {ads:!!(trustedContent(event)&&/^https?:\/\//i.test(frameURL)&&adBlock.enabled(topURL)&&adBlock.enabled(frameURL)),visible:!!tab?.contentVisible};
-  };
-  ipcMain.handle('content-filter-config',contentFilterConfig);
-  ipcMain.handle('youtube-content-config',event=>{
-    let allowed=false;try{const url=new URL(event.senderFrame?.url);allowed=trustedContent(event)&&event.senderFrame===event.sender.mainFrame&&url.protocol==='https:'&&['www.youtube.com','youtube.com','m.youtube.com'].includes(url.hostname);}catch{}
-    if(!allowed)return {ytContentEnabled:false};
-    return Object.fromEntries(Object.entries(profile.preferences).filter(([key])=>key.startsWith('ytContent')));
-  });
-  ipcMain.on('content-filter-bootstrap',event=>{event.returnValue=contentFilterConfig(event);});
-  ipcMain.handle('content-cosmetics',(event,tokens)=>{
-    if(!trustedContent(event)||!/^https?:\/\//i.test(event.senderFrame?.url||'')||!adBlock.enabled(event.sender.getURL()))return '';
-    const clean=value=>Array.isArray(value)?value.slice(0,2000).filter(t=>typeof t==='string'&&t.length<=128):[];
-    return adBlock.cosmetics(event.senderFrame.url,{classes:clean(tokens?.classes),ids:clean(tokens?.ids)});
-  });
-  ipcMain.handle('content-sponsor',async event=>{
-    if(!trustedContent(event)||event.senderFrame!==event.sender.mainFrame||!videoID(event.senderFrame.url))return {enabled:false,segments:[]};
-    const url=event.senderFrame.url;const segments=await sponsorBlock.segments(url);
-    return {enabled:profile.preferences.sponsorBlock,segments};
-  });
-  ipcMain.on('content-sponsor-skipped',event=>{if(trustedContent(event)&&event.senderFrame===event.sender.mainFrame&&videoID(event.senderFrame.url)&&profile.preferences.sponsorBlock)sponsorBlock.skipped++;});
+  setupContentFilters({ipcMain,session:sites,tabs,adBlock,sponsorBlock,getPreferences:()=>profile.preferences});
   sites.spellCheckerEnabled=profile.preferences.spellcheck;
   extensionsManager=new ExtensionsManager({directory:path.join(app.getPath('userData'),'extensions'),session:sites,fetch:(...args)=>net.fetch(...args)});
   await extensionsManager.initialize();
