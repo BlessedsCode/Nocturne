@@ -1,3 +1,5 @@
+const {looksLikeAddress}=require('../shared/address-input');
+
 // Provider URLs follow the OpenSearch suggestion format (also used by Firefox):
 // https://github.com/mozilla-firefox/firefox/blob/main/services/settings/dumps/main/search-config-v2.json
 const providers={bing:['https://www.bing.com/osjson.aspx','query',{}],google:['https://www.google.com/complete/search','q',{client:'firefox'}],duckduckgo:['https://ac.duckduckgo.com/ac/','q',{type:'list'}],yandex:['https://suggest.yandex.ru/suggest-ff.cgi','part',{}]};
@@ -5,7 +7,7 @@ function searchText(value){
  if(typeof value!=='string')return '';
  const q=value.trim();
  // Never send addresses, credentials, local hostnames or URL parameters as suggestions.
- if(q.length<2||q.length>160||/[\x00-\x1f/:@?=\\]/.test(q)||/(?:^|\s)(?:localhost|[\w-]+\.[\w.-]+)(?:\s|$)/i.test(q))return '';
+ if(q.length<2||q.length>160||/[\x00-\x1f/:@?=\\]/.test(q)||q.split(/\s+/).some(looksLikeAddress))return '';
  return q;
 }
 function historySuggestions(history,query=''){

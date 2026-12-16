@@ -28,10 +28,14 @@ function setupDownloads({session,app,shell,notify,getWindow,getPreferences=()=>(
     downloads.unshift(d);live.set(id,item);
     const preferences=getPreferences();
     if(!preferences.askDownload){
-      const directory=preferences.downloadDirectory||app.getPath('downloads');fs.mkdirSync(directory,{recursive:true});
-      const name=safeFilename(item.getFilename());const parsed=path.parse(name);let target=path.join(directory,name),counter=1;
-      const used=new Set(downloads.map(x=>x.path));while(fs.existsSync(target)||used.has(target))target=path.join(directory,parsed.name+' ('+counter+++')'+parsed.ext);
-      d.path=target;item.setSavePath(target);
+      try{
+        const directory=preferences.downloadDirectory||app.getPath('downloads');fs.mkdirSync(directory,{recursive:true});
+        const name=safeFilename(item.getFilename());const parsed=path.parse(name);let target=path.join(directory,name),counter=1;
+        const used=new Set(downloads.map(x=>x.path));while(fs.existsSync(target)||used.has(target))target=path.join(directory,parsed.name+' ('+counter+++')'+parsed.ext);
+        item.setSavePath(target);d.path=target;
+      }catch{
+        // Leaving the path empty lets Chromium show the Save As dialog.
+      }
     }
     function updateBytes(){
       d.received=Math.max(0,item.getReceivedBytes());

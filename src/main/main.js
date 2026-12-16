@@ -204,7 +204,7 @@ async function runBrowserAction(action){
  if(action==='address'){win.webContents.focus();win.webContents.send('focus-address');return;}
  if(action==='new-tab'){overlay=false;tell('close-panels');newTab();return;}
  if(action==='close-tab'){overlay=false;tell('close-panels');return await closeTab(active);}
- if(action==='reopen-tab'){if(closedTabs.length&&tabs.size<40){overlay=false;tell('close-panels');newTab(closedTabs.pop());}return;}
+ if(action==='reopen-tab'){if(closedTabs.length&&tabs.size<40){overlay=false;tell('close-panels');newTab(closedTabs.pop(),{background:false});}return;}
  if(['next-tab','previous-tab'].includes(action)||/^tab-[1-9]$/.test(action)){
   const ids=[...tabs.keys()],index=ids.indexOf(active);closePageFind(false);overlay=false;tell('close-panels');
   const prev=current();if(prev)prev.lastActiveAt=Date.now();
@@ -393,7 +393,11 @@ function attachTabWebContents(t, url, nativeOptions) {
   });
   onContents('did-navigate-in-page', (_event, inPageUrl, isMainFrame) => {
     if(isMainFrame===false)return;
+    const previousURL=t.url;
     t.url = inPageUrl;
+    if(!t.loading&&!t.security&&previousURL.split('#',1)[0]!==inPageUrl.split('#',1)[0]){
+      profile.visit(inPageUrl,t.title);
+    }
     wc.send('content-page-url');
     state();
   });

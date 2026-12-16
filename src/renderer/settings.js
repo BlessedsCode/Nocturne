@@ -50,17 +50,32 @@ selectAll.onchange=()=>{for(const entry of filteredHistory())if(selectAll.checke
 $('history-search').oninput=()=>{historyLimit=100;renderHistory();};
 $('settings-search').oninput=()=>{
  const query=$('settings-search').value.trim().toLowerCase();if(!query){const active=document.querySelector('[data-section].active')?.dataset.section||'general';selectSettingsSection(active);return;}
- let matches=0;document.querySelectorAll('.settings-section').forEach(section=>{const match=section.textContent.toLowerCase().includes(query);section.hidden=!match;if(match){matches++;section.querySelectorAll('.setting-card').forEach(card=>card.hidden=!card.textContent.toLowerCase().includes(query));}});$('settings-search-empty').hidden=matches>0;
+ let found=false;
+ for(const section of document.querySelectorAll('.settings-section')){
+  const matches=section.textContent.toLowerCase().includes(query);
+  section.hidden=!matches;
+  if(!matches)continue;
+  found=true;
+  const headingMatches=section.querySelector(':scope > h2')?.textContent.toLowerCase().includes(query);
+  for(const card of section.querySelectorAll('.setting-card')){
+   card.hidden=!headingMatches&&!card.textContent.toLowerCase().includes(query);
+  }
+ }
+ $('settings-search-empty').hidden=found;
 };
 loadBrowserSettings();
 
 let installedExtensions = [], catalogExtensions = [], currentExtFilter = 'all', extSearchTimer = null;
+let extensionSearchRevision = 0;
 
 async function loadExtensionsSection() {
+  const revision = extensionSearchRevision;
   const data = await action('extensions-list');
   if (data && !data.error) {
     installedExtensions = Array.isArray(data.installed) ? data.installed : [];
-    catalogExtensions = Array.isArray(data.catalog) ? data.catalog : [];
+    if (revision === extensionSearchRevision && !$('extensions-search-input')?.value.trim()) {
+      catalogExtensions = Array.isArray(data.catalog) ? data.catalog : [];
+    }
   }
   renderExtensionsUI();
 }
@@ -180,18 +195,31 @@ function createExtensionCard(item, isInstalled) {
     toggleLabel.className = 'ext-toggle-wrap';
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
-    checkbox.checked = item.enabled !== false;
-    const statusText = document.createTextNode(item.enabled !== false ? ' Включено' : ' Отключено');
+    const statusText = document.createTextNode('');
+    const renderStatus = () => {
+      checkbox.checked = item.enabled !== false;
+      statusText.textContent = item.loadFailed ? ' Не загрузилось' : checkbox.checked ? ' Включено' : ' Отключено';
+    };
+    renderStatus();
     checkbox.onchange = async () => {
       checkbox.disabled = true;
       try {
-        const res = await action('extensions-toggle', { id: item.id, enabled: checkbox.checked });
-        if (res?.error) {
-          checkbox.checked = !checkbox.checked;
-        } else {
-          statusText.textContent = checkbox.checked ? ' Включено' : ' Отключено';
-          toast(checkbox.checked ? ('Расширение «' + item.name + '» включено') : ('Расширение «' + item.name + '» отключено'));
+        const result = await action('extensions-toggle', { id: item.id, enabled: checkbox.checked });
+        const confirmed = Array.isArray(result) ? result.find(extension => extension.id === item.id) : undefined;
+        if (!confirmed) {
+          renderStatus();
+          return;
         }
+        item.enabled = confirmed.enabled;
+        item.loadFailed = confirmed.loadFailed;
+        renderStatus();
+        const current = installedExtensions.find(extension => extension.id === item.id);
+        if (current && current !== item) {
+          current.enabled = confirmed.enabled;
+          current.loadFailed = confirmed.loadFailed;
+          renderExtensionsUI();
+        }
+        toast(checkbox.checked ? ('Расширение «' + item.name + '» включено') : ('Расширение «' + item.name + '» отключено'));
       } finally {
         checkbox.disabled = false;
       }
@@ -276,17 +304,14 @@ if ($('ext-filter-installed')) {
 if ($('extensions-search-input')) {
   $('extensions-search-input').oninput = () => {
     clearTimeout(extSearchTimer);
+    const revision = ++extensionSearchRevision;
+    const query = $('extensions-search-input').value.trim();
     extSearchTimer = setTimeout(async () => {
-      const query = $('extensions-search-input').value.trim();
-      if (!query) {
-        const data = await action('extensions-list');
-        catalogExtensions = data?.catalog || [];
-        if ($('extensions-catalog-title')) $('extensions-catalog-title').textContent = 'Каталог расширений';
-      } else {
-        if ($('extensions-catalog-title')) $('extensions-catalog-title').textContent = 'Результаты поиска:';
-        const res = await action('extensions-search', query);
-        catalogExtensions = Array.isArray(res) ? res : (res?.results || []);
-      }
+      const result = query ? await action('extensions-search', query) : await action('extensions-list');
+      if (revision !== extensionSearchRevision) return;
+      const catalog = query ? (Array.isArray(result) ? result : result?.results) : result?.catalog;
+      catalogExtensions = Array.isArray(catalog) ? catalog : [];
+      if ($('extensions-catalog-title')) $('extensions-catalog-title').textContent = query ? 'Результаты поиска:' : 'Каталог расширений';
       renderExtensionsUI();
     }, 300);
   };

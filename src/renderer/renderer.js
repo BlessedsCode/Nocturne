@@ -50,8 +50,7 @@ function toast(message){$('toast').textContent=message;$('toast').classList.add(
 async function action(name,value){const result=await command(name,value);if(result?.error)toast(result.error);return result;}
 async function go(value){
   await closePanels();value=String(value||'').trim();
-  const host=/^(localhost|[\w-]+(?:\.[\w-]+)+)(:\d+)?([/?#].*)?$/;
-  if(value&&!host.test(value)&&!/^\w[\w+.-]*:/i.test(value))value=searchEngines.searchURL(preferences.engine,value);
+  if(value&&!addressInput.looksLikeAddress(value)&&!/^\w[\w+.-]*:/i.test(value))value=searchEngines.searchURL(preferences.engine,value);
   await action('navigate',value);
 }
 const dockedPanels=new Set(['downloads-panel','ai-assistant']);
@@ -239,7 +238,17 @@ $('favorites-button').onclick=()=>panel('favorites');$('close-favorites').onclic
 $('downloads-button').onclick=()=>panel('downloads-panel');$('close-downloads').onclick=()=>closePanels();
 $('close-links').onclick=()=>closePanels();$('manage-links').onclick=()=>panel('links-panel');$('settings-downloads').onclick=()=>panel('downloads-panel');
 $('retry').onclick=async()=>{await closePanels();command('reload');};$('error-home').onclick=()=>go('nocturne://home');
-$('bookmark').onclick=()=>{const t=state.tabs.find(t=>t.id===state.active);if(!t?.url)return toast('Сначала открой сайт');const index=saved.findIndex(b=>b.url===t.url);if(index>=0)saved.splice(index,1);else saved.push({title:t.title,url:t.url,favicon:t.favicon||''});localStorage.setItem('favorites',JSON.stringify(saved));render(state);toast(index>=0?'Удалено из избранного':'Добавлено в избранное');};
+$('bookmark').onclick=()=>{
+  const tab=state.tabs.find(tab=>tab.id===state.active);
+  if(!tab?.url)return toast('Сначала открой сайт');
+  const index=saved.findIndex(bookmark=>bookmark.url===tab.url);
+  if(index>=0)saved.splice(index,1);
+  else saved.push({title:tab.title,url:tab.url,favicon:tab.favicon||''});
+  localStorage.setItem('favorites',JSON.stringify(saved));
+  render(state);
+  if(!$('favorites').hidden)renderFavorites();
+  toast(index>=0?'Удалено из избранного':'Добавлено в избранное');
+};
 function renderFavorites(){
   $('favorites-list').replaceChildren();if(!saved.length)$('favorites-list').append(text('p','Сохраняй любимые сайты кнопкой ☆ у адресной строки.'));
   for(const b of saved){const row=document.createElement('div');row.className='saved-row';const open=button('',b.url,()=>go(b.url),'favorite-open');open.onauxclick=e=>{if(e.button===1){e.preventDefault();command('open-background-tab',b.url);}};open.oncontextmenu=e=>{e.preventDefault();navigator.clipboard.writeText(b.url);toast('Адрес ссылки скопирован');};const info=document.createElement('span');info.className='favorite-info';let host=b.url;try{host=new URL(b.url).hostname;}catch{}info.append(text('strong',b.title||host),text('small',host));open.append(favicon(b.favicon,b.url,b.title||host),info,text('span','↗','favorite-arrow'));
@@ -250,7 +259,7 @@ function persistLinks(){localStorage.setItem('quick-links',JSON.stringify(links)
 function unpinLink(link,place){link[place]=false;persistLinks();toast(place==='home'?'Откреплено с главной':'Откреплено с боковой панели');}
 function linkMenu(event,link){event.preventDefault();command('link-menu',{id:link.id});}
 function editLink(link){$('link-id').value=link.id;$('link-name').value=link.name;$('link-url').value=link.url;$('link-home').checked=link.home;$('link-sidebar').checked=link.sidebar;$('save-link').textContent='Сохранить';$('cancel-link').hidden=false;$('link-name').focus();}
-api?.onLinkAction(async({id,kind})=>{const link=links.find(l=>l.id===id);if(!link)return;if(kind==='open')command('open-tab',link.url);else if(kind==='copy'){navigator.clipboard.writeText(link.url);toast('Адрес ссылки скопирован');}else if(kind==='edit'){await panel('links-panel');editLink(link);}else if(kind==='delete'){links=links.filter(l=>l.id!==id);persistLinks();}else unpinLink(link,kind);});
+api?.onLinkAction(async({id,kind})=>{const link=links.find(l=>l.id===id);if(!link)return;if(kind==='open')command('open-tab',link.url);else if(kind==='copy'){navigator.clipboard.writeText(link.url);toast('Адрес ссылки скопирован');}else if(kind==='edit'){if($('links-panel').hidden)await panel('links-panel');editLink(link);}else if(kind==='delete'){links=links.filter(l=>l.id!==id);persistLinks();}else unpinLink(link,kind);});
 function renderQuickLinks(){
   $('quick-links').replaceChildren();let rail=$('rail-links');if(!rail){rail=document.createElement('div');rail.id='rail-links';document.querySelectorAll('.rail>[data-url]').forEach(el=>el.remove());document.querySelector('.rail-line').after(rail);}rail.replaceChildren();
   for(const link of links){

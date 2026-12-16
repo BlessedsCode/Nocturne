@@ -137,24 +137,31 @@ class ExtensionsManager {
     this.fetch = fetch || globalThis.fetch;
     this.configFile = path.join(this.directory, 'installed.json');
     this.installed = [];
+    this.failedLoads = new WeakSet();
   }
 
   async initialize() {
     await fs.mkdir(this.directory, {recursive: true});
     try {
       const content = await fs.readFile(this.configFile, 'utf8');
-      this.installed = JSON.parse(content);
+      const records = JSON.parse(content);
+      this.installed = Array.isArray(records) ? records.filter(record =>
+        record && typeof record.id === 'string' && typeof record.name === 'string'
+      ) : [];
     } catch {
       this.installed = [];
     }
-    // Load enabled extensions into session
     for (const ext of this.installed) {
-      if (ext.enabled && ext.unpackedPath && fsSync.existsSync(ext.unpackedPath)) {
-        try {
-          await this._loadIntoSession(ext.unpackedPath);
-        } catch (e) {
-          console.error('Failed to load extension:', ext.name, e);
-        }
+      if (!ext.enabled) continue;
+      if (!ext.unpackedPath || !fsSync.existsSync(ext.unpackedPath)) {
+        this.failedLoads.add(ext);
+        continue;
+      }
+      try {
+        await this._loadIntoSession(ext.unpackedPath);
+      } catch (e) {
+        this.failedLoads.add(ext);
+        console.error('Failed to load extension:', ext.name, e);
       }
     }
   }
@@ -185,7 +192,8 @@ class ExtensionsManager {
       version: e.version,
       summary: e.summary,
       icon: e.icon,
-      enabled: !!e.enabled,
+      enabled: !!e.enabled && !this.failedLoads.has(e),
+      loadFailed: this.failedLoads.has(e),
       sources: e.sources || ['catalog'],
       installedDate: e.installedDate
     }));
@@ -211,6 +219,7 @@ class ExtensionsManager {
         if (ext.runtimeId) await this._removeFromSession(ext.runtimeId);
       } catch {}
     }
+    this.failedLoads.delete(ext);
     await this.saveConfig();
     return this.listInstalled();
   }

@@ -23,7 +23,20 @@
  function pending(value){busy=value;send.disabled=value;stop.hidden=!value;}
  function cancel(){serial++;command('ai-cancel');pending(false);}
  function bubble(role,text,sources=[]){const article=make('article',null,'ai-message ai-'+role);article.append(make('div',role==='user'?'Ты':'Nocturne AI','ai-author'),role==='model'?renderAIAnswer(text,sources):make('div',text,'ai-text'));thread.append(article);article.scrollIntoView({block:'nearest'});return article;}
- async function open(){if(!surface.hidden){input.focus();return;}await panel(surface.id);const s=await action('ai-status');configured=!!s?.configured;setup.hidden=configured;connection.textContent=configured?'Gemini · Поиск Nocturne':'Gemini · не подключён';const value=$('address').value.trim(),tab=state.tabs.find(t=>t.id===state.active);if(value&&value!==tab?.url)input.value=value;else if(!tab?.url)input.value=$('search').value.trim();input.focus();}
+ async function open(){
+  if(!surface.hidden){input.focus();return;}
+  await panel(surface.id);
+  const status=await action('ai-status');
+  configured=!!status?.configured;
+  setup.hidden=configured;
+  connection.textContent=configured?'Gemini · Поиск Nocturne':'Gemini · не подключён';
+  if(!input.value){
+   const value=$('address').value.trim(),tab=state.tabs.find(t=>t.id===state.active);
+   if(value&&value!==tab?.url)input.value=value;
+   else if(!tab?.url)input.value=$('search').value.trim();
+  }
+  input.focus();
+ }
  let savingKey=false;
  async function saveKey(event){
   event?.preventDefault();if(savingKey)return;
@@ -46,7 +59,7 @@
   const token=++serial;pending(true);status.textContent='Помощник думает и проверяет источники…';ideas.hidden=true;input.value='';bubble('user',text);
   const context=[...messages,{role:'user',text}].slice(-19);while(context.length&&context[0].role!=='user')context.shift();
   const result=await action('ai-ask',context);if(token!==serial)return;pending(false);
-  if(!result||result.error){status.textContent=result?.error||'Не удалось получить ответ.';input.value=text;return;}
+  if(!result||result.error){status.textContent=result?.error||'Не удалось получить ответ.';if(!input.value)input.value=text;return;}
   messages=[...context,{role:'model',text:result.text}];const reply=bubble('model',result.text,result.sources||[]);
   if(result.sources?.length){const sources=make('div',null,'ai-sources');sources.append(make('div','Источники','ai-author'));for(const [index,source] of result.sources.entries()){const link=aiSafeLink((index+1)+'. '+source.title,source.url);sources.append(link);}reply.append(sources);}
   if(result.searchEntryPoint){const frame=make('iframe');frame.title='Поисковые подсказки Google';frame.setAttribute('sandbox','allow-popups allow-popups-to-escape-sandbox');frame.referrerPolicy='no-referrer';frame.src='data:text/html;charset=utf-8,'+encodeURIComponent(result.searchEntryPoint);frame.className='ai-google-entry';reply.append(frame);}

@@ -88,3 +88,72 @@ test('ExtensionsManager deduplicates catalog and handles install/toggle/remove',
 test('extension loading does not grant local file access',async()=>{
  let options;const mgr=new ExtensionsManager({directory:'unused',session:{extensions:{loadExtension:async(_path,value)=>{options=value;return {id:'test'};}}}});await mgr._loadIntoSession('fixture');assert.equal(options.allowFileAccess,false);
 });
+
+test('a damaged extension list preserves valid entries and does not prevent startup', async t => {
+  const artifacts = path.resolve('artifacts');
+  await fs.mkdir(artifacts, {recursive: true});
+  const directory = await fs.mkdtemp(path.join(artifacts, 'extension-config-'));
+  t.after(() => fs.rm(directory, {recursive: true, force: true}));
+  const configFile = path.join(directory, 'installed.json');
+  const loaded = [];
+  const session = {extensions: {loadExtension: async folder => {
+    loaded.push(folder);
+    return {id: 'runtime-id'};
+  }}};
+  const valid = {id: 'working', name: 'Working extension', enabled: true, unpackedPath: directory};
+
+  for (const [data, expected] of [
+    [{extensions: [valid]}, []],
+    [[null, {}, 7, {id: 'invalid', name: 42}, valid], ['working']]
+  ]) {
+    const original = JSON.stringify(data);
+    await fs.writeFile(configFile, original, 'utf8');
+    const manager = new ExtensionsManager({directory, session});
+    await manager.initialize();
+    assert.deepEqual(manager.listInstalled().map(record => record.id), expected);
+    assert.equal(await fs.readFile(configFile, 'utf8'), original);
+  }
+
+  assert.deepEqual(loaded, [directory]);
+});
+
+test('unavailable extensions are reported until a successful retry without rewriting preferences at startup', async t => {
+  const artifacts = path.resolve('artifacts');
+  await fs.mkdir(artifacts, {recursive: true});
+  const directory = await fs.mkdtemp(path.join(artifacts, 'extension-load-'));
+  t.after(() => fs.rm(directory, {recursive: true, force: true}));
+  const file = path.join(directory, 'installed.json');
+  const rejected = path.join(directory, 'rejected');
+  const working = path.join(directory, 'working');
+  const missing = path.join(directory, 'missing');
+  await Promise.all([fs.mkdir(rejected), fs.mkdir(working)]);
+  const config = JSON.stringify([missing, rejected, working].map(unpackedPath => {
+    const name = path.basename(unpackedPath);
+    return {id: name, name, unpackedPath, enabled: true};
+  }));
+  await fs.writeFile(file, config, 'utf8');
+
+  const loads = [];
+  let rejectLoad = true;
+  const log = t.mock.method(console, 'error', () => {});
+  const manager = new ExtensionsManager({directory, session: {extensions: {
+    loadExtension: async folder => {
+      loads.push(folder);
+      if (folder === rejected && rejectLoad) throw new Error('Runtime declined the extension');
+      return {id: path.basename(folder)};
+    }
+  }}});
+  await manager.initialize();
+
+  const status = () => manager.listInstalled().map(({id, enabled, loadFailed}) => [id, enabled, loadFailed]);
+  assert.deepEqual(status(), [['missing', false, true], ['rejected', false, true], ['working', true, false]]);
+  assert.deepEqual(loads, [rejected, working]);
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(await fs.readFile(file, 'utf8'), config);
+
+  rejectLoad = false;
+  await manager.toggle('rejected', true);
+  assert.deepEqual(status(), [['missing', false, true], ['rejected', true, false], ['working', true, false]]);
+  assert.deepEqual(loads, [rejected, working, rejected]);
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8'))[0].enabled, true);
+});
